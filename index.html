@@ -81,6 +81,10 @@ table.t th:first-child{background:var(--ink);color:#fff}
 .sat-leg span{display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:13px}
 .sat-leg i{width:12px;height:12px;border-radius:50%;display:inline-block}
 .leaflet-container{font-family:inherit}
+.gattr{background:rgba(255,255,255,.88);font-size:11px;line-height:1.25;padding:2px 7px;border-radius:6px;margin:0 6px 4px 0;color:#222;max-width:58vw}
+.gattr b{font-weight:700}
+details{margin-top:8px;font-size:14px}details summary{cursor:pointer;color:var(--green);font-weight:600}
+details ol{padding-left:20px;margin:6px 0}
 </style>
 </head>
 <body>
@@ -145,6 +149,25 @@ table.t th:first-child{background:var(--ink);color:#fff}
     <div><label>Unidade de área</label><select data-cfg="area"><option value="both">m² e ha</option><option value="m2">m²</option><option value="ha">ha</option></select></div>
    </div>
    <p class="hint">As coordenadas do navegador vêm em WGS 84. Para este uso didático, a diferença para o SIRGAS 2000 é de poucos centímetros e pode ser ignorada. Distâncias e áreas são calculadas no plano UTM.</p>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Mapa de fundo</h3>
+   <label>Imagem de fundo</label>
+   <select data-cfg="basemap"><option value="google">Google Satélite (maior zoom)</option><option value="sat">Esri World Imagery</option><option value="osm">OpenStreetMap (ruas)</option></select>
+   <label>Chave de API do Google (Map Tiles API)</label>
+   <input type="password" data-cfg="googleKey" autocomplete="off" placeholder="AIza…" spellcheck="false">
+   <div class="grid2"><div><label>Zoom máximo do Google</label><select data-cfg="gMaxZoom"><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option></select></div>
+   <div style="display:flex;align-items:flex-end"><button class="pri" id="gTest" style="width:100%">Testar e usar Google</button></div></div>
+   <p class="hint" id="gMsg">Sem chave configurada. O mapa usa a Esri.</p>
+   <details><summary>Como obter e restringir a chave (professor)</summary>
+    <ol>
+     <li>No Google Cloud Console, crie ou escolha um projeto com cobrança ativa.</li>
+     <li>Ative a <b>Map Tiles API</b>.</li>
+     <li>Crie uma chave de API. Em restrições de aplicativo, escolha <b>Referenciadores HTTP</b> e informe o endereço do site dos alunos (ex.: https://santosjp10.github.io/*).</li>
+     <li>Em restrições de API, permita só a <b>Map Tiles API</b>. Defina também um limite diário de cota.</li>
+     <li>Para os alunos, envie o link do app com <b>?gkey=SUA_CHAVE</b> no final. Eles abrem uma vez e a chave fica salva no aparelho.</li>
+    </ol>
+    <p class="hint">O uso pode gerar custos na sua conta Google. As imagens só podem ser usadas para visualização, com os créditos do Google sempre visíveis. Não use para extrair dados das imagens nem guarde os blocos.</p>
+   </details>
   </div>
   <div class="card"><h3 style="margin-top:0">Coleta</h3>
    <div class="grid2">
@@ -249,7 +272,8 @@ function toUTM(lat,lon,zone){
 /* ============ estado ============ */
 const DEF={datum:'SIRGAS 2000',zone:'auto',maxAcc:10,accMode:'warn',avg:'1',prefix:'P',nextNum:1,decimal:'.',area:'both',
   pointColor:'#FF4D4F',lineColor:'#FFD400',pLine:'#1F3A2E',pPoint:'#B3361F',lineW:3,labelSize:13,
-  closed:false,showDist:true,showTable:true,showGrid:false,titulo:'Levantamento planimétrico',local:'Campus universitário',resp:'',scale:'auto',basemap:'sat',follow:true};
+  closed:false,showDist:true,showTable:true,showGrid:false,titulo:'Levantamento planimétrico',local:'Campus universitário',resp:'',scale:'auto',basemap:'sat',follow:true,googleKey:'',gMaxZoom:21};
+const GOOGLE_API_KEY=''; /* opcional: chave embutida (use sempre uma chave restrita por referenciador e por API) */
 let cfg=Object.assign({},DEF), points=[], accepted=false;
 const KEY='gnss_aula_v1';
 function save(){try{localStorage.setItem(KEY,JSON.stringify({cfg,points,accepted}));}catch(e){}}
@@ -288,7 +312,7 @@ function onFix(pos){
   setStatus(ok?'GNSS ativo':'GNSS ativo, precisão baixa',ok?'ok':'warn');
   if(collecting){collecting.fixes.push(lastFix);updateCapUI();if(collecting.fixes.length>=collecting.N){const f=collecting.fixes;collecting=null;commit(f,'GNSS do navegador');updateCapUI();}}
   renderHud();updateMe();
-  if(!window._firstFix){window._firstFix=true;if(map&&!points.length)map.setView([lastFix.lat,lastFix.lon],19);}
+  if(!window._firstFix){window._firstFix=true;if(map&&!points.length)map.setView([lastFix.lat,lastFix.lon],cfg.basemap==='google'?20:19);}
   else if(map&&cfg.follow&&$('#tab-coleta').classList.contains('active'))map.panTo([lastFix.lat,lastFix.lon],{animate:true});
   if($('#tab-sat').classList.contains('active'))renderSky();
 }
@@ -347,7 +371,8 @@ const BASES={
 };
 function initMap(){
   if(typeof L==='undefined'){$('#nomap').style.display='flex';return;}
-  map=L.map('map',{zoomControl:false,attributionControl:false}).setView([-14.2,-51.9],4);
+  map=L.map('map',{zoomControl:false,attributionControl:false,maxZoom:22}).setView([-14.2,-51.9],4);
+  let gT=null;map.on('moveend',()=>{clearTimeout(gT);gT=setTimeout(updateGAttr,700);});
   L.control.attribution({position:'bottomleft',prefix:'Leaflet'}).addTo(map);
   setBase(cfg.basemap);
   layers.line=L.polyline([],{}).addTo(map);
@@ -355,14 +380,62 @@ function initMap(){
   map.on('click',e=>{if(tapMode)addManualPoint(e.latlng.lat,e.latlng.lng,'Toque no mapa');});
   map.on('dragstart',()=>{if(cfg.follow){cfg.follow=false;$('#bFollow').classList.remove('on');}});
   renderMap();
-  if(points.length)map.fitBounds(L.latLngBounds(points.map(p=>[p.lat,p.lon])),{padding:[60,60],maxZoom:19});
+  if(points.length)map.fitBounds(L.latLngBounds(points.map(p=>[p.lat,p.lon])),{padding:[60,60],maxZoom:20});
   setTimeout(()=>map.invalidateSize(),200);
 }
-function setBase(k){
-  cfg.basemap=k;const b=BASES[k];
+/* ---- Google Satélite via Map Tiles API (uso oficial, com chave e créditos) ---- */
+let gSess=null, gAttrCtl=null;
+function gKey(){return (cfg.googleKey||GOOGLE_API_KEY||'').trim();}
+function gMsg(t,cls){const e=$('#gMsg');if(e){e.textContent=t;e.style.color=cls==='err'?'#B3361F':cls==='ok'?'#2F7D4F':'';}}
+async function gSession(force){
+  const key=gKey();if(!key)throw new Error('sem chave');
+  const fresh=s=>s&&s.key===key&&s.expiry*1000-Date.now()>864e5;
+  if(!force&&fresh(gSess))return gSess;
+  if(!force){try{const s=JSON.parse(localStorage.getItem('gnss_gsess')||'null');if(fresh(s)){gSess=s;return s;}}catch(e){}}
+  const r=await fetch('https://tile.googleapis.com/v1/createSession?key='+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapType:'satellite',language:'pt-BR',region:'BR'})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||!j.session)throw new Error((j.error&&j.error.message)||('HTTP '+r.status));
+  let ex=+j.expiry;if(isNaN(ex))ex=Date.parse(j.expiry)/1000;if(isNaN(ex))ex=Date.now()/1000+6*86400;
+  gSess={token:j.session,expiry:ex,key,tile:j.tileWidth||256};
+  try{localStorage.setItem('gnss_gsess',JSON.stringify(gSess));}catch(e){}
+  return gSess;
+}
+async function updateGAttr(){
+  if(!map||cfg.basemap!=='google'||!gSess||!gAttrCtl)return;
+  const el=gAttrCtl.getContainer();
+  try{
+    const b=map.getBounds(),z=Math.max(0,Math.min(22,Math.round(map.getZoom())));
+    const u='https://tile.googleapis.com/tile/v1/viewport?session='+encodeURIComponent(gSess.token)+'&key='+encodeURIComponent(gKey())+'&zoom='+z+'&north='+Math.min(89.9,b.getNorth())+'&south='+Math.max(-89.9,b.getSouth())+'&east='+Math.min(179.9,b.getEast())+'&west='+Math.max(-179.9,b.getWest());
+    const r=await fetch(u),j=await r.json();
+    el.innerHTML='<b>Google Maps</b>'+(j.copyright?' · '+esc(j.copyright):'');
+  }catch(e){el.innerHTML='<b>Google Maps</b>';}
+}
+async function setBase(k){
+  if(!map)return;
+  if(k==='google'){
+    if(!gKey()){toast('Informe a chave do Google em Config.',3500);gMsg('Sem chave configurada. O mapa usa a Esri.');k='sat';}
+    else{
+      try{await gSession();}
+      catch(e){toast('Google: '+e.message,6000);gMsg('Falha ao iniciar o Google: '+e.message,'err');k='sat';}
+    }
+  }
+  cfg.basemap=k;
+  $$('[data-cfg="basemap"]').forEach(s=>s.value=k);
   if(baseLayer)map.removeLayer(baseLayer);
-  baseLayer=L.tileLayer(b.url,{attribution:b.attr,maxZoom:21,maxNativeZoom:b.max}).addTo(map);
-  baseLayer.on('tileerror',()=>{if(!setBase._w){setBase._w=1;toast('Alguns blocos do mapa não carregaram. Confira a internet.');}});
+  if(gAttrCtl){map.removeControl(gAttrCtl);gAttrCtl=null;}
+  if(k==='google'){
+    const key=gKey(),s=gSess;
+    baseLayer=L.tileLayer('https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session='+encodeURIComponent(s.token)+'&key='+encodeURIComponent(key),{maxZoom:22,maxNativeZoom:+cfg.gMaxZoom||21,tileSize:s.tile,attribution:''}).addTo(map);
+    const C=L.Control.extend({onAdd(){const d=L.DomUtil.create('div','gattr');d.innerHTML='<b>Google Maps</b>';return d;}});
+    gAttrCtl=new C({position:'bottomright'}).addTo(map);
+    updateGAttr();
+    gMsg('Google Satélite ativo (zoom nativo até '+(+cfg.gMaxZoom||21)+').','ok');
+    baseLayer.on('tileerror',()=>{if(!setBase._g){setBase._g=1;toast('Alguns blocos do Google não carregaram. Reduza o zoom máximo em Config ou confira a chave e a internet.',5000);setTimeout(()=>setBase._g=0,20000);}});
+  }else{
+    const b=BASES[k];
+    baseLayer=L.tileLayer(b.url,{attribution:b.attr,maxZoom:22,maxNativeZoom:b.max}).addTo(map);
+    baseLayer.on('tileerror',()=>{if(!setBase._w){setBase._w=1;toast('Alguns blocos do mapa não carregaram. Confira a internet.');}});
+  }
   save();
 }
 function renderMap(){
@@ -513,7 +586,7 @@ function exportData(kind){
       projeto:{titulo:cfg.titulo,local:cfg.local,responsavel:cfg.resp,sistemaGeodesico:cfg.datum,projecao:'UTM',zona:z,hemisferio:projHemi(),meridianoCentral:cmOf(z),epsgAproximado:(cfg.datum==='SIRGAS 2000'?(projHemi()==='S'?31960+z:31954+z):(projHemi()==='S'?32700+z:32600+z))},
       poligonal:{fechada:!!cfg.closed,perimetro_m:+st.per.toFixed(3),area_m2:st.area==null?null:+st.area.toFixed(3)},
       pontos:P.map(p=>({id:p.id,latitude:p.lat,longitude:p.lon,E:+p.E.toFixed(3),N:+p.N.toFixed(3),altitude:p.alt,precisaoH:p.hacc,precisaoV:p.vacc,qualidadeEstimada:quality(p.hacc),leituras:p.n,desvioPadrao_m:p.sd,fonte:p.tipo,dataHora:p.t,descricao:p.desc,acimaDoLimite:!!p.aviso})),
-      configuracao:cfg};
+      configuracao:Object.assign({},cfg,{googleKey:undefined})};
     return {name:'levantamento-'+stamp+'.json',mime:'application/json',text:JSON.stringify(o,null,2)};
   }
   if(kind==='csv'){
@@ -636,6 +709,8 @@ function bindCfg(){
     el.addEventListener('change',()=>{
       cfg[k]=el.type==='checkbox'?el.checked:(el.type==='number'?+el.value:el.value);
       if(k==='avg'||k==='prefix')updateCapUI();
+      if(k==='googleKey'){gSess=null;try{localStorage.removeItem('gnss_gsess');}catch(e){}if(gKey())cfg.basemap='google';else if(cfg.basemap==='google')cfg.basemap='sat';}
+      if(k==='basemap'||k==='googleKey'||k==='gMaxZoom'){save();setBase(cfg.basemap);return;}
       $$('[data-cfg="'+k+'"]').forEach(o=>{if(o!==el&&o.type==='checkbox')o.checked=!!cfg[k];});
       save();refreshAll();
     });
@@ -645,11 +720,17 @@ function bindCfg(){
   $('#bClear').onclick=()=>{const m=modal('<h2>Apagar todos os pontos?</h2><p class="hint">Isso não pode ser desfeito. Exporte antes se precisar dos dados.</p><div class="row"><button class="warn" id="cY">Apagar</button><button id="cN">Cancelar</button></div>');
     $('#cN',m).onclick=m.close;$('#cY',m).onclick=()=>{points=[];cfg.nextNum=1;save();m.close();refreshAll();};};
   $('#bNotice').onclick=()=>showNotice(false);
+  $('#gTest').onclick=async()=>{
+    if(!gKey()){gMsg('Cole a chave de API acima.','err');return;}
+    gMsg('Testando…');gSess=null;try{localStorage.removeItem('gnss_gsess');}catch(e){}
+    try{await gSession(true);await setBase('google');if(cfg.basemap==='google')toast('Google Satélite ativo. Volte à aba Coleta.',3500);}catch(e){gMsg('Falha: '+e.message,'err');}
+  };
+  if(gKey())gMsg('Chave configurada. Toque em Testar e usar Google.');
 }
 
 /* ============ aviso das imagens ============ */
 function showNotice(gate){
-  const m=modal('<h2>Aviso sobre as imagens de satélite</h2><p class="hint" style="font-size:14px">O mapa de fundo usa imagens de satélite fornecidas por terceiros (Esri World Imagery) e mapas do OpenStreetMap, carregados da internet. Elas servem só como <b>referência visual</b>. Os créditos aparecem no canto do mapa e não devem ser removidos.</p><p class="hint" style="font-size:14px">A <b>precisão, a atualidade, a resolução e a disponibilidade</b> das imagens dependem dos serviços e das condições de uso estabelecidos por cada provedor. Se você usar imagens do Google, o mesmo vale: consulte os termos do Google Maps Platform. Não meça distâncias ou áreas sobre a imagem. Use as coordenadas coletadas.</p>'+
+  const m=modal('<h2>Aviso sobre as imagens de satélite</h2><p class="hint" style="font-size:14px">O mapa de fundo usa imagens de satélite de terceiros, carregadas da internet: <b>Google Satélite</b> (pela Map Tiles API, com a chave do professor), <b>Esri World Imagery</b> e mapas do <b>OpenStreetMap</b>. Elas servem só como <b>referência visual</b>. Os créditos aparecem no canto do mapa e não devem ser removidos.</p><p class="hint" style="font-size:14px">A <b>precisão, a atualidade, a resolução e a disponibilidade</b> das imagens dependem dos serviços e das condições de uso de cada provedor, incluindo os termos do Google Maps Platform. As imagens do Google só podem ser usadas para visualização: não extraia dados delas, não guarde os blocos e não use offline. Não meça distâncias ou áreas sobre a imagem. Use as coordenadas coletadas.</p>'+
    (gate?'<label class="chk"><input type="checkbox" id="nOk"> Li o aviso e estou ciente das condições acima.</label><button class="pri" id="nGo" disabled style="margin-top:8px">Continuar</button>':'<button class="pri" id="nGo">Fechar</button>'));
   const go=$('#nGo',m),ck=$('#nOk',m);
   if(ck)ck.onchange=()=>go.disabled=!ck.checked;
@@ -674,12 +755,14 @@ function refreshAll(){
 }
 function boot2(){initMap();startGPS();}
 function boot(){
-  load();bindCfg();initSatUI();updateCapUI();renderHud();
+  load();
+  try{const q=new URLSearchParams(location.search).get('gkey');if(q){cfg.googleKey=q.trim();cfg.basemap='google';save();history.replaceState(null,'',location.pathname+location.hash);}}catch(e){}
+  bindCfg();initSatUI();updateCapUI();renderHud();
   $$('#nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
   $('#capBtn').onclick=capture;$('#bUndo').onclick=undo;
   $('#bFollow').onclick=()=>{cfg.follow=!cfg.follow;$('#bFollow').classList.toggle('on',cfg.follow);if(cfg.follow&&map&&lastFix)map.panTo([lastFix.lat,lastFix.lon]);};
   $('#bFollow').classList.toggle('on',!!cfg.follow);
-  $('#bBase').onclick=()=>{if(map)setBase(cfg.basemap==='sat'?'osm':'sat');};
+  $('#bBase').onclick=()=>{if(!map)return;const o=(gKey()?['google']:[]).concat(['sat','osm']),n=o[(o.indexOf(cfg.basemap)+1)%o.length];setBase(n).then(()=>toast({google:'Google Satélite',sat:'Esri World Imagery',osm:'OpenStreetMap'}[cfg.basemap]));};
   $('#bClose').onclick=()=>{cfg.closed=!cfg.closed;$$('[data-cfg="closed"]').forEach(o=>o.checked=cfg.closed);save();refreshAll();toast(cfg.closed?'Poligonal fechada':'Poligonal aberta');};
   $('#bTap').onclick=()=>{tapMode=!tapMode;$('#bTap').classList.toggle('on',tapMode);toast(tapMode?'Toque no mapa para marcar pontos':'Modo toque desativado');};
   $('#bZoom').onclick=()=>$('#plantaWrap').classList.toggle('big');
