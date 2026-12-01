@@ -74,6 +74,22 @@ label.chk{display:flex;gap:8px;align-items:center;font-size:15px;color:var(--ink
 .mk i{position:absolute;left:-7px;top:-7px;width:14px;height:14px;border-radius:50%;background:var(--c);border:2px solid #fff;box-shadow:0 0 3px #000}
 .mk b{position:absolute;left:8px;top:-20px;font-size:var(--fs,13px);color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;white-space:nowrap}
 .me{width:16px;height:16px;border-radius:50%;background:#2F6BD7;border:3px solid #fff;box-shadow:0 0 6px #2F6BD7}
+/* marcador em modo edição */
+.mk.ed i{width:18px;height:18px;left:-9px;top:-9px;border:3px solid #fff;box-shadow:0 0 0 2px var(--accent),0 0 8px rgba(0,0,0,.6);cursor:move}
+.mk.ed b{background:rgba(31,58,46,.9);padding:1px 5px;border-radius:4px;font-weight:700}
+/* dica de modo ativo */
+#modeTip{position:absolute;left:50%;transform:translateX(-50%);top:96px;background:rgba(31,58,46,.96);color:#fff;padding:7px 14px;border-radius:10px;font-size:13px;z-index:600;display:none;pointer-events:none;box-shadow:0 2px 10px rgba(0,0,0,.4);max-width:88%;text-align:center}
+#modeTip.show{display:block}
+#modeTip b{color:var(--accent)}
+/* popup de vértice */
+.vtxpop .leaflet-popup-content{margin:9px 11px;font-family:inherit;line-height:1.35}
+.vtxpop .leaflet-popup-content-wrapper{border-radius:12px;border:1px solid var(--ink);box-shadow:0 4px 14px rgba(0,0,0,.35)}
+.vtxpop .leaflet-popup-tip{background:#fff}
+.vtxpop .vtx-id{font-size:16px;font-weight:700;color:var(--ink)}
+.vtxpop .vtx-coord{font-size:11px;color:var(--soft);margin-top:3px;font-variant-numeric:tabular-nums}
+.vtxpop .vtx-desc{font-size:12px;color:var(--ink);margin-top:4px;font-style:italic}
+.vtxpop .vtx-acts{display:flex;gap:5px;margin-top:9px;flex-wrap:wrap}
+.vtxpop .vtx-acts button{font-size:12px;padding:5px 8px}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:130px;background:#1F3A2E;color:#fff;padding:9px 14px;border-radius:10px;font-size:14px;z-index:2000;max-width:88%;text-align:center;display:none}
 /* banner de instalação PWA */
 #installBar{position:fixed;left:0;right:0;bottom:0;background:var(--ink);color:#fff;padding:8px 12px calc(8px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:10px;z-index:4000;transform:translateY(110%);transition:transform .25s ease;box-shadow:0 -2px 12px rgba(0,0,0,.4)}
@@ -123,8 +139,10 @@ table.t th:first-child{background:var(--ink);color:#fff}
    <button id="bBase" title="Trocar mapa de fundo">🛰</button>
    <button id="bClose" title="Fechar poligonal">⬡</button>
    <button id="bTap" title="Marcar ponto tocando no mapa">✋</button>
+   <button id="bEdit" title="Editar vértices: arraste para mover, toque na linha para inserir">✎</button>
    <button id="bUndo" title="Desfazer último ponto">↶</button>
   </div>
+  <div id="modeTip"></div>
   <div class="hud bottom">
    <div class="desc"><div id="nextLbl">Próximo ponto: P1</div><input id="descIn" placeholder="Descrição (ex.: canto do prédio)" enterkeyhint="done"></div>
    <button id="capBtn">COLETAR<small id="capSub">P1</small></button>
@@ -281,7 +299,7 @@ let cfg=Object.assign({},DEF), points=[], accepted=false;
 const KEY='gnss_aula_v1';
 function save(){try{localStorage.setItem(KEY,JSON.stringify({cfg,points,accepted}));}catch(e){}}
 function load(){try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s){Object.assign(cfg,s.cfg||{});points=s.points||[];accepted=!!s.accepted;}}catch(e){}}
-let lastFix=null, watchId=null, collecting=null, tapMode=false;
+let lastFix=null, watchId=null, collecting=null, tapMode=false, editMode=false;
 
 function projZone(){
   if(cfg.zone!=='auto')return +cfg.zone;
@@ -381,7 +399,12 @@ function initMap(){
   setBase(cfg.basemap);
   layers.line=L.polyline([],{}).addTo(map);
   layers.mk=L.layerGroup().addTo(map);
-  map.on('click',e=>{if(tapMode)addManualPoint(e.latlng.lat,e.latlng.lng,'Toque no mapa');});
+  map.on('click',e=>{
+    if(tapMode){addManualPoint(e.latlng.lat,e.latlng.lng,'Toque no mapa');return;}
+    if(editMode){insertVertexOnSegment(e.latlng);return;}
+  });
+  //fecha popup ao clicar em área vazia
+  map.on('popupopen',e=>wireVertexPopup(e.popup));
   map.on('dragstart',()=>{if(cfg.follow){cfg.follow=false;$('#bFollow').classList.remove('on');}});
   renderMap();
   if(points.length)map.fitBounds(L.latLngBounds(points.map(p=>[p.lat,p.lon])),{padding:[60,60],maxZoom:19});
@@ -410,12 +433,101 @@ function renderMap(){
   if(!map)return;
   const ll=points.map(p=>[p.lat,p.lon]);
   layers.line.setLatLngs(cfg.closed&&ll.length>2?ll.concat([ll[0]]):ll);
-  layers.line.setStyle({color:cfg.lineColor,weight:+cfg.lineW,opacity:.95});
+  layers.line.setStyle({color:cfg.lineColor,weight:+cfg.lineW,opacity:.95,dashArray:editMode?'8 6':null});
   layers.mk.clearLayers();
-  points.forEach(p=>{
-    const ic=L.divIcon({className:'',iconSize:[0,0],html:'<div class="mk" style="--c:'+esc(cfg.pointColor)+';--fs:'+(+cfg.labelSize)+'px"><i></i><b>'+esc(p.id)+'</b></div>'});
-    L.marker([p.lat,p.lon],{icon:ic,interactive:false}).addTo(layers.mk);
+  points.forEach((p,i)=>{
+    const html='<div class="mk'+(editMode?' ed':'')+'" style="--c:'+esc(cfg.pointColor)+';--fs:'+(+cfg.labelSize)+'px"><i></i><b>'+esc(p.id)+'</b></div>';
+    const size=editMode?[20,20]:[14,14];
+    const anchor=editMode?[10,10]:[7,7];
+    const ic=L.divIcon({className:'',iconSize:size,iconAnchor:anchor,html});
+    const mk=L.marker([p.lat,p.lon],{icon:ic,interactive:true,draggable:editMode,keyboard:false,riseOnHover:true});
+    mk._idx=i;
+    mk.on('click',e=>{
+      L.DomEvent.stopPropagation(e);
+      if(tapMode)return; // em modo toque, cliques no marcador são ignorados
+      openVertexPopup(i,mk);
+    });
+    if(editMode){
+      mk.on('dragstart',()=>{map.closePopup();map.dragging.disable();});
+      mk.on('drag',()=>{
+        const ll2=points.map((pp,j)=>j===i?[mk.getLatLng().lat,mk.getLatLng().lng]:[pp.lat,pp.lon]);
+        if(cfg.closed&&ll2.length>2)ll2.push(ll2[0]);
+        layers.line.setLatLngs(ll2);
+      });
+      mk.on('dragend',()=>{
+        map.dragging.enable();
+        const ll2=mk.getLatLng();
+        points[i].lat=ll2.lat;points[i].lon=ll2.lng;
+        save();refreshAll();
+        toast(points[i].id+' reposicionado');
+      });
+    }
+    mk.addTo(layers.mk);
   });
+}
+function openVertexPopup(i,mk){
+  const p=points[i];if(!p||!mk)return;
+  const u=utmOf(p.lat,p.lon);
+  const html='<div class="vtx-id">'+esc(p.id)+(p.aviso?' <span style="color:#B7791F">⚠</span>':'')+'</div>'+
+    '<div class="vtx-coord">Lat '+p.lat.toFixed(7)+'°<br>Lon '+p.lon.toFixed(7)+'°<br>E '+fmt(u.E,2)+' m · N '+fmt(u.N,2)+' m'+(p.alt!=null?'<br>Alt '+fmt(p.alt,1)+' m':'')+'</div>'+
+    (p.desc?'<div class="vtx-desc">'+esc(p.desc)+'</div>':'')+
+    '<div class="vtx-acts">'+
+      '<button class="sm pri" data-vtx="edit" data-i="'+i+'">Editar</button>'+
+      '<button class="sm" data-vtx="center" data-i="'+i+'">Centralizar</button>'+
+      '<button class="sm" data-vtx="dup" data-i="'+i+'">Duplicar</button>'+
+      '<button class="sm warn" data-vtx="del" data-i="'+i+'">Excluir</button>'+
+    '</div>';
+  mk.bindPopup(html,{closeButton:true,className:'vtxpop',maxWidth:280,autoPan:true}).openPopup();
+}
+function wireVertexPopup(popup){
+  const root=popup.getElement();if(!root)return;
+  $$('[data-vtx]',root).forEach(b=>{
+    b.onclick=()=>{
+      const i=+b.dataset.i,act=b.dataset.vtx,p=points[i];
+      map.closePopup();
+      if(act==='edit')editDlg(i);
+      else if(act==='del')delDlg(i);
+      else if(act==='center'){map.panTo([p.lat,p.lon]);map.setZoom(Math.max(map.getZoom(),17));}
+      else if(act==='dup'){
+        points.splice(i+1,0,{id:nextId(),lat:p.lat+(lat2m(p.lat)*0.00001),lon:p.lon+(lon2m(p.lat)*0.00001),alt:p.alt,hacc:p.hacc,vacc:p.vacc,n:1,sd:null,tipo:'Duplicado na tela',t:new Date().toISOString(),desc:p.desc||'',aviso:false});
+        cfg.nextNum++;save();refreshAll();toast(points[i+1].id+' duplicado');
+      }
+    };
+  });
+}
+function lat2m(lat){return 1/111320;}
+function lon2m(lat){return 1/(111320*Math.cos(lat*Math.PI/180));}
+function pointToSegmentDist(p,a,b){
+  const px=p.lng,py=p.lat,ax=a.lng,ay=a.lat,bx=b.lng,by=b.lat;
+  const dx=bx-ax,dy=by-ay;
+  if(dx===0&&dy===0)return Math.hypot(px-ax,py-ay)*111320;
+  const t=Math.max(0,Math.min(1,((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy)));
+  const cx=ax+t*dx,cy=ay+t*dy;
+  const kl=111320*Math.cos(p.lat*Math.PI/180);
+  return Math.hypot((px-cx)*kl,(py-cy)*111320);
+}
+function insertVertexOnSegment(latlng){
+  if(points.length<2){toast('Precisa de pelo menos 2 pontos para inserir na linha. Use o modo ✋ para inserir livre.');return;}
+  const p={lat:latlng.lat,lng:latlng.lng};
+  let minD=Infinity,bi=points.length;
+  for(let i=0;i<points.length-1;i++){
+    const d=pointToSegmentDist(p,{lat:points[i].lat,lng:points[i].lon},{lat:points[i+1].lat,lng:points[i+1].lon});
+    if(d<minD){minD=d;bi=i+1;}
+  }
+  if(cfg.closed&&points.length>2){
+    const d=pointToSegmentDist(p,{lat:points[points.length-1].lat,lng:points[points.length-1].lon},{lat:points[0].lat,lng:points[0].lon});
+    if(d<minD){minD=d;bi=points.length;}
+  }
+  points.splice(bi,0,{id:nextId(),lat:latlng.lat,lon:latlng.lng,alt:null,hacc:null,vacc:null,n:1,sd:null,tipo:'Inserido na linha',t:new Date().toISOString(),desc:$('#descIn').value.trim(),aviso:false});
+  cfg.nextNum++;$('#descIn').value='';
+  save();refreshAll();
+  toast(points[bi].id+' inserido · distância da linha '+fmt(minD,1)+' m');
+}
+function updateModeTip(){
+  const tip=$('#modeTip');
+  if(tapMode){tip.innerHTML='<b>✋ MODO TOQUE</b> · toque no mapa para marcar ponto ('+nextId()+')';tip.classList.add('show');}
+  else if(editMode){tip.innerHTML='<b>✎ MODO EDIÇÃO</b> · arraste um vértice para mover · toque na linha para inserir · toque num vértice para opções';tip.classList.add('show');}
+  else{tip.classList.remove('show');}
 }
 function updateMe(){
   if(!map||!lastFix)return;
@@ -707,7 +819,7 @@ function showTab(t){
   if(t==='sat')renderSky();
 }
 function refreshAll(){
-  renderHud();renderMap();updateCapUI();
+  renderHud();renderMap();updateCapUI();updateModeTip();
   const a=$('.tab.active').id;
   if(a==='tab-planilha')renderTable();
   if(a==='tab-planta')renderPlanta();
@@ -784,7 +896,22 @@ function boot(){
   $('#bFollow').classList.toggle('on',!!cfg.follow);
   $('#bBase').onclick=()=>pickBase();
   $('#bClose').onclick=()=>{cfg.closed=!cfg.closed;$$('[data-cfg="closed"]').forEach(o=>o.checked=cfg.closed);save();refreshAll();toast(cfg.closed?'Poligonal fechada':'Poligonal aberta');};
-  $('#bTap').onclick=()=>{tapMode=!tapMode;$('#bTap').classList.toggle('on',tapMode);toast(tapMode?'Toque no mapa para marcar pontos':'Modo toque desativado');};
+  $('#bTap').onclick=()=>{
+    tapMode=!tapMode;
+    if(tapMode&&editMode){editMode=false;$('#bEdit').classList.remove('on');}
+    $('#bTap').classList.toggle('on',tapMode);
+    if(map)renderMap();
+    updateModeTip();
+    toast(tapMode?'Modo toque: toque no mapa para marcar ponto ('+nextId()+')':'Modo toque desativado');
+  };
+  $('#bEdit').onclick=()=>{
+    editMode=!editMode;
+    if(editMode&&tapMode){tapMode=false;$('#bTap').classList.remove('on');}
+    $('#bEdit').classList.toggle('on',editMode);
+    if(map){map.closePopup();renderMap();}
+    updateModeTip();
+    toast(editMode?'Modo edição: arraste um vértice para mover, toque na linha para inserir, toque num vértice para opções':'Modo edição desativado');
+  };
   $('#bZoom').onclick=()=>$('#plantaWrap').classList.toggle('big');
   $('#addManual').onclick=manualDlg;
   $('#tbl').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.ed!=null)editDlg(+b.dataset.ed);if(b.dataset.del!=null)delDlg(+b.dataset.del);});
