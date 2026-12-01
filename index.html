@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -267,6 +268,11 @@ table.t th:first-child{background:var(--ink);color:#fff}
     <button id="waPreview">Pré-visualizar</button>
    </div>
    <p class="hint" id="waCap"></p>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Instalação do app</h3>
+   <p class="hint">Se o celular só oferece criar um atalho, toque em <b>Verificar</b>: o app mostra qual requisito de instalação está faltando.</p>
+   <div class="row"><button class="pri" id="bDiag">Verificar instalação</button><button id="bInstNow" style="display:none">Instalar agora</button></div>
+   <div id="diagOut" class="hint" style="margin-top:8px"></div>
   </div>
   <div class="card"><h3 style="margin-top:0">Dados e avisos</h3>
    <div class="row"><button id="bNotice">Ver aviso sobre as imagens</button><button class="warn" id="bClear">Apagar todos os pontos</button></div>
@@ -1444,14 +1450,51 @@ function registerSW(){
     console.warn('Service Worker requer HTTPS ou localhost. Instalação não disponível via file://.');
     return;
   }
-  window.addEventListener('load',()=>{
-    navigator.serviceWorker.register('sw.js').then(reg=>{
+  const go=()=>{
+    navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'}).then(reg=>{
       // atualiza SW quando houver nova versão
       reg.addEventListener('updatefound',()=>{const nw=reg.installing;if(!nw)return;nw.addEventListener('statechange',()=>{if(nw.state==='installed'&&navigator.serviceWorker.controller){toast('App atualizado. Recarregue para ativar.');}});});
-    }).catch(err=>console.warn('SW falhou:',err));
-  });
+    }).catch(err=>{console.warn('SW falhou:',err);window._swErr=String(err&&err.message||err);});
+  };
+  if(document.readyState==='complete')go();else window.addEventListener('load',go);
 }
 
+const inAppBrowser=()=>/FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Telegram|; wv\)/i.test(navigator.userAgent);
+async function diagInstall(){
+  const out=$('#diagOut'),L=[],ok=(c,t,fix)=>L.push('<li style="margin:3px 0">'+(c?'✅ ':'❌ ')+t+(!c&&fix?'<br><span style="color:var(--err)">→ '+fix+'</span>':'')+'</li>'),info=t=>L.push('<li style="margin:3px 0">ℹ️ '+t+'</li>');
+  out.innerHTML='Verificando…';
+  const ua=navigator.userAgent,ios=isIOS(),android=/android/i.test(ua),chromium=/Chrome\/|CriOS|EdgA|SamsungBrowser/i.test(ua),firefox=/Firefox|FxiOS/i.test(ua);
+  if(isStandalone()){out.innerHTML='<ul style="padding-left:18px;margin:0"><li>✅ O app já está aberto como aplicativo instalado.</li></ul>';return;}
+  ok(location.protocol==='https:'||/^(localhost|127\.)/.test(location.hostname),'Página aberta por HTTPS ('+esc(location.protocol+'//'+location.host)+')','Publique o app num endereço https:// (GitHub Pages, Netlify, Vercel). Por http:// ou abrindo o arquivo direto do celular, só é possível criar atalho.');
+  ok(!inAppBrowser(),'Aberto num navegador de verdade, não dentro do WhatsApp/Instagram','Links abertos dentro do WhatsApp ou de redes sociais só criam atalho. Toque em ⋮ → "Abrir no Chrome" e instale por lá.');
+  if(ios)info('iPhone/iPad: a Apple não tem botão "Instalar". O caminho é Safari → Compartilhar → <b>Adicionar à Tela de Início</b>. Com o manifesto correto, o ícone abre em tela cheia, sem barra do navegador: no iOS, isso é a instalação.');
+  else if(firefox)info('O Firefox no Android instala de forma limitada. Use o <b>Chrome</b> (ou Edge/Samsung Internet).');
+  else if(android&&!chromium)info('Navegador não identificado. Para instalar como app no Android, use o <b>Chrome</b>.');
+  let man=null;const link=document.querySelector('link[rel="manifest"]');
+  try{const r=await fetch(link.href,{cache:'no-store'});ok(r.ok,'Manifesto encontrado ('+esc(link.getAttribute('href'))+')','O manifest.json não foi encontrado no servidor (erro '+r.status+'). Envie-o para a mesma pasta do index.html.');
+    if(r.ok){try{man=await r.json();ok(true,'Manifesto em JSON válido');}catch(e){ok(false,'Manifesto em JSON válido','O manifest.json tem erro de sintaxe. Substitua pelo arquivo novo.');}}}
+  catch(e){ok(false,'Manifesto encontrado','Não foi possível ler o manifest.json ('+esc(e.message)+').');}
+  if(man){
+    ok(!!(man.name||man.short_name),'Nome do app no manifesto','Falta "name" ou "short_name".');
+    ok(['standalone','fullscreen','minimal-ui','window-controls-overlay'].includes(man.display),'Modo de exibição: '+esc(man.display||'—'),'"display" precisa ser "standalone". Com "browser" ou sem esse campo, o celular só cria atalho.');
+    const st=new URL(man.start_url||'.',link.href),sc=new URL(man.scope||'.',link.href);
+    ok(st.href.startsWith(sc.href)&&st.origin===location.origin,'Endereço inicial dentro do escopo do app','"start_url" está fora do "scope". Use "./index.html" e "./".');
+    const ic=man.icons||[],chk=async sz=>{const i=ic.find(x=>(x.sizes||'').split(' ').includes(sz+'x'+sz)&&(!x.purpose||/any/.test(x.purpose)));if(!i)return false;
+      return await new Promise(res=>{const im=new Image();im.onload=()=>res(im.naturalWidth>=sz);im.onerror=()=>res(false);im.src=new URL(i.src,link.href).href;});};
+    ok(await chk(192),'Ícone 192×192 carregado','Falta o ícone de 192×192 px (icon-192.png) ou ele não abre.');
+    ok(await chk(512),'Ícone 512×512 carregado','Falta o ícone de 512×512 px (icon-512.png). <b>É a causa mais comum</b> de o Chrome só criar atalho.');
+  }
+  if('serviceWorker' in navigator){
+    const reg=await navigator.serviceWorker.getRegistration();
+    ok(!!(reg&&(reg.active||reg.waiting||reg.installing)),'Service worker registrado','O sw.js não foi registrado'+(window._swErr?' ('+esc(window._swErr)+')':'')+'. Confira se sw.js está na mesma pasta do index.html e se o endereço é https.');
+    ok(!!navigator.serviceWorker.controller,'Service worker controlando esta página','Recarregue a página uma vez e verifique de novo.');
+  }else ok(false,'Navegador com service worker','Este navegador não instala apps web. Use o Chrome.');
+  if(deferredPrompt)ok(true,'<b>O navegador liberou a instalação.</b> Toque em "Instalar agora".');
+  else if(!ios)info('O Chrome ainda não liberou o botão de instalação. Se todos os itens acima estão ✅, recarregue a página, use-a por alguns segundos e verifique de novo. Se já existe um atalho antigo do app, remova-o da tela inicial antes.');
+  if(localStorage.getItem(KEY_INSTALL)==='1'){localStorage.removeItem(KEY_INSTALL);info('O aviso de instalação tinha sido dispensado neste aparelho. Ele foi reativado.');}
+  $('#bInstNow').style.display=deferredPrompt||ios?'':'none';
+  out.innerHTML='<ul style="padding-left:18px;margin:0">'+L.join('')+'</ul>';
+}
 function showInstallBanner(msg){
   if(isStandalone())return; // já está instalado
   const bar=$('#installBar');
@@ -1463,7 +1506,7 @@ function hideInstallBanner(){$('#installBar').classList.remove('show');}
 function setupInstall(){
   // Android/Chrome/Edge: captura o evento beforeinstallprompt
   window.addEventListener('beforeinstallprompt',e=>{
-    e.preventDefault();deferredPrompt=e;
+    e.preventDefault();deferredPrompt=e;if($('#bInstNow'))$('#bInstNow').style.display='';
     if(localStorage.getItem(KEY_INSTALL)==='1')return;
     showInstallBanner('Toque em Instalar para adicionar à tela inicial e usar em tela cheia.');
   });
@@ -1487,6 +1530,9 @@ function setupInstall(){
     if(choice.outcome==='dismissed')localStorage.setItem(KEY_INSTALL,'1');
     deferredPrompt=null;hideInstallBanner();
   };
+  $('#bDiag').onclick=diagInstall;
+  $('#bInstNow').onclick=()=>$('#installBtn').click();
+  if(inAppBrowser()&&!isStandalone())setTimeout(()=>showInstallBanner('Você abriu o link dentro de outro app. Para instalar, toque em ⋮ → "Abrir no Chrome".'),2500);
   // iOS não dispara beforeinstallprompt: mostra banner depois de um tempo
   if(isIOS()&&!isStandalone()&&localStorage.getItem(KEY_INSTALL)!=='1'){
     setTimeout(()=>showInstallBanner('No iPhone/iPad: toque em Instalar para ver como adicionar à tela de início.'),3500);
