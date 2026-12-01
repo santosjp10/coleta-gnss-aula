@@ -222,6 +222,29 @@ table.t th:first-child{background:var(--ink);color:#fff}
     <button class="pri" data-exp="png">Planta PNG</button>
    </div>
   </div>
+  <div class="card"><h3 style="margin-top:0">Enviar via WhatsApp</h3>
+   <p class="hint">Compartilhe o levantamento diretamente num chat. O <b>resumo</b> abre o WhatsApp já com a mensagem pronta. Os formatos em <b>arquivo</b> (CSV, GeoJSON, PNG) usam a folha de compartilhamento nativa do celular, onde o WhatsApp aparece como destino — em desktop, baixam o arquivo.</p>
+   <div class="grid2">
+    <div><label>Formato</label>
+     <select id="waFmt">
+      <option value="summary">Resumo legível (texto)</option>
+      <option value="csv">CSV</option>
+      <option value="penzd">TXT (P,E,N,Z,D)</option>
+      <option value="geojson">GeoJSON</option>
+      <option value="json">JSON completo</option>
+      <option value="png">Planta (PNG)</option>
+     </select>
+    </div>
+    <div><label>Destinatário (opcional)</label><input id="waPhone" inputmode="tel" placeholder="5511999999999 (país+DDD+número)"></div>
+   </div>
+   <label class="chk"><input type="checkbox" id="waSummaryChk" checked> Anexar resumo legível junto ao arquivo</label>
+   <div class="row">
+    <button class="pri" id="waSend">Abrir no WhatsApp</button>
+    <button id="waShare">Compartilhar…</button>
+    <button id="waPreview">Pré-visualizar</button>
+   </div>
+   <p class="hint" id="waCap"></p>
+  </div>
   <div class="card"><h3 style="margin-top:0">Dados e avisos</h3>
    <div class="row"><button id="bNotice">Ver aviso sobre as imagens</button><button class="warn" id="bClear">Apagar todos os pontos</button></div>
    <p class="hint">Os pontos ficam salvos neste aparelho. Exporte antes de fechar ou trocar de navegador.</p>
@@ -709,12 +732,155 @@ function fallbackCopy(f){
   const m=modal('<h2>'+esc(f.name)+'</h2><p class="hint">O download não foi possível aqui. Copie o texto abaixo e cole em um arquivo.</p><textarea rows="12" id="fbT" readonly></textarea><div class="row" style="margin-top:10px"><button class="pri" id="fbC">Copiar</button><button id="fbX">Fechar</button></div>');
   $('#fbT',m).value=f.text;$('#fbX',m).onclick=m.close;$('#fbC',m).onclick=()=>{$('#fbT',m).select();try{navigator.clipboard.writeText(f.text);}catch(e){document.execCommand('copy');}toast('Copiado');};
 }
-function exportPNG(){
+function pngBlob(cb){
   const svg=buildPlantaSVG(),img=new Image();
   img.onload=()=>{const c=document.createElement('canvas');c.width=2970;c.height=2100;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
-    c.toBlob(b=>{if(!b){toast('Não foi possível gerar o PNG');return;}const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='planta-'+new Date().toISOString().slice(0,10)+'.png';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1500);},'image/png');};
-  img.onerror=()=>toast('Não foi possível gerar o PNG');
+    c.toBlob(b=>cb(b),'image/png');};
+  img.onerror=()=>cb(null);
   img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+}
+function exportPNG(){
+  pngBlob(b=>{if(!b){toast('Não foi possível gerar o PNG');return;}const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='planta-'+new Date().toISOString().slice(0,10)+'.png';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1500);});
+}
+
+/* ============ WhatsApp / compartilhar ============ */
+const waCapShare=()=>!!navigator.share;
+const waCapFile=()=>!!(navigator.canShare&&navigator.canShare({files:[new File(['x'],'x.txt',{type:'text/plain'})]}));
+function waUpdateCap(){
+  const el=$('#waCap');if(!el)return;
+  const share=waCapShare(),file=waCapFile();
+  let s='Capacidades: ';
+  s+=share?'folha de compartilhamento disponível':'sem folha nativa (desktop)';
+  s+=' · ';
+  s+=file?'aceita arquivos':'apenas texto';
+  if(!file)s+=' · formatos em arquivo serão baixados';
+  s+=' · WhatsApp exige que o app esteja instalado no aparelho.';
+  el.textContent=s;
+}
+function waSummary(){
+  const P=withUTM(),st=polyStats(P);
+  const cut=(s,n)=>s&&s.length>n?s.slice(0,n-1)+'…':(s||'—');
+  let t='*'+(cfg.titulo||'Levantamento')+'*\n';
+  t+='Local: '+cut(cfg.local,40)+'\n';
+  t+=refLabel()+'\n';
+  if(cfg.resp)t+='Resp.: '+cut(cfg.resp,30)+'\n';
+  t+='Data: '+new Date().toLocaleString('pt-BR')+'\n';
+  t+='Pontos: '+P.length+' · Poligonal '+(cfg.closed?'fechada':'aberta')+'\n';
+  if(P.length>1){t+='Perímetro: '+fmt(st.per,2)+' m\n';
+    if(st.area!=null)t+='Área: '+areaTxt(st.area)+'\n';}
+  t+='\n';
+  P.forEach(p=>{
+    t+='*'+p.id+(p.desc?' ('+cut(p.desc,30)+')':'')+'*\n';
+    t+='  '+p.lat.toFixed(7)+'°, '+p.lon.toFixed(7)+'°\n';
+    t+='  E='+fmt(p.E,2)+' N='+fmt(p.N,2);
+    if(p.alt!=null)t+=' Alt='+fmt(p.alt,1)+'m';
+    if(p.hacc!=null)t+=' Prec=±'+fmt(p.hacc,1)+'m';
+    t+='\n';
+  });
+  t+='\n_Gerado pelo app Coleta GNSS_';
+  return t;
+}
+function waBuildContent(fmt){
+  if(fmt==='summary')return {text:waSummary(),name:'resumo-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.txt',mime:'text/plain'};
+  if(fmt==='png')return null;
+  const f=exportData(fmt);
+  return {text:f.text,name:f.name,mime:f.mime};
+}
+function waOpenChat(phone,text){
+  const base=phone?'https://wa.me/'+encodeURIComponent(phone)+'?text=':'https://wa.me/?text=';
+  const max=3000;
+  let t=text;
+  if(t.length>max){t=t.slice(0,max)+'\n\n…(cortado — use arquivo para o conteúdo completo)';}
+  window.open(base+encodeURIComponent(t),'_blank');
+  toast('Abrindo WhatsApp…');
+}
+function waShareFile(content){
+  return new Promise((resolve,reject)=>{
+    if(!waCapFile()){reject(new Error('no-file-share'));return;}
+    const file=new File([content.text],content.name,{type:content.mime});
+    navigator.share({files:[file],text:'Levantamento topográfico',title:cfg.titulo||'Levantamento'})
+      .then(()=>{toast('Compartilhado.');resolve();})
+      .catch(err=>{if(err.name!=='AbortError')console.warn(err);reject(err);});
+  });
+}
+function waSharePNG(){
+  return new Promise((resolve,reject)=>{
+    pngBlob(b=>{
+      if(!b){reject(new Error('no-png'));return;}
+      if(!waCapFile()){reject(new Error('no-file-share'));return;}
+      const file=new File([b],'planta-'+new Date().toISOString().slice(0,10)+'.png',{type:'image/png'});
+      navigator.share({files:[file],text:'Planta topográfica',title:cfg.titulo||'Planta'})
+        .then(()=>{toast('Planta compartilhada.');resolve();})
+        .catch(err=>{if(err.name!=='AbortError')console.warn(err);reject(err);});
+    });
+  });
+}
+function waSend(){
+  if(!points.length){toast('Colete pelo menos um ponto antes de exportar.');return;}
+  const fmt=$('#waFmt').value,phone=$('#waPhone').value.trim().replace(/\D/g,''),wantSum=$('#waSummaryChk').checked;
+  if(fmt==='png'){
+    waSharePNG().catch(err=>{
+      if(err.message==='no-file-share'){toast('Navegador não compartilha PNG. Baixando para anexar manualmente.',4000);exportPNG();}
+    });
+    return;
+  }
+  const c=waBuildContent(fmt);
+  if(waCapFile()){
+    let prefix='Levantamento: '+(cfg.titulo||'');
+    if(wantSum)prefix+='\n\n'+waSummary();
+    const shareContent={text:c.text,name:c.name,mime:c.mime};
+    waShareFile(shareContent).catch(err=>{
+      if(err.name==='AbortError')return;
+      // fallback: open WhatsApp with summary
+      waOpenChat(phone,wantSum?waSummary():c.text.slice(0,3000));
+    });
+  } else {
+    // No file share: open WhatsApp with summary
+    const t=fmt==='summary'?c.text:(wantSum?waSummary():c.text.slice(0,3000));
+    if(fmt!=='summary'){
+      // For file formats, also download the file as backup
+      download({name:c.name,mime:c.mime,text:c.text});
+      setTimeout(()=>waOpenChat(phone,t),600);
+    } else {
+      waOpenChat(phone,t);
+    }
+  }
+}
+function waShareOther(){
+  if(!points.length){toast('Colete pelo menos um ponto antes de exportar.');return;}
+  if(!waCapShare()){toast('Compartilhamento nativo só funciona em celular/tablet.',3000);return;}
+  const fmt=$('#waFmt').value;
+  if(fmt==='png'){waSharePNG().catch(()=>{});return;}
+  const c=waBuildContent(fmt);
+  if(waCapFile()){
+    const file=new File([c.text],c.name,{type:c.mime});
+    navigator.share({files:[file],text:'Levantamento topográfico',title:cfg.titulo||'Levantamento'})
+      .catch(err=>{if(err.name!=='AbortError')console.warn(err);});
+  } else {
+    navigator.share({text:c.text,title:cfg.titulo||'Levantamento'})
+      .catch(err=>{if(err.name!=='AbortError')console.warn(err);});
+  }
+}
+function waPreview(){
+  if(!points.length){toast('Colete pelo menos um ponto antes de exportar.');return;}
+  const fmt=$('#waFmt').value;
+  if(fmt==='png'){
+    pngBlob(b=>{
+      if(!b){toast('Não foi possível gerar o PNG');return;}
+      const url=URL.createObjectURL(b);
+      const m=modal('<h2>Pré-visualização da planta</h2><img src="'+url+'" style="width:100%;border:1px solid #d9d4bf;border-radius:8px"><div class="row" style="margin-top:10px"><button class="pri" id="pvWa">Enviar via WhatsApp</button><button class="sm" id="pvDl">Baixar PNG</button><button id="pvX">Fechar</button></div>');
+      $('#pvX',m).onclick=()=>{URL.revokeObjectURL(url);m.close();};
+      $('#pvDl',m).onclick=()=>{const a=document.createElement('a');a.href=url;a.download='planta-'+new Date().toISOString().slice(0,10)+'.png';document.body.appendChild(a);a.click();a.remove();};
+      $('#pvWa',m).onclick=()=>{m.close();waSharePNG().catch(()=>{});};
+    });
+    return;
+  }
+  const c=waBuildContent(fmt);
+  const over=c.text.length>3000;
+  const m=modal('<h2>Pré-visualização</h2><p class="hint">'+esc(c.name)+' · '+c.text.length+' caracteres'+(over?' <span style="color:#B7791F">(será truncado para WhatsApp)</span>':'')+'</p><textarea readonly style="width:100%;min-height:55dvh;font-family:monospace;font-size:11px;margin-top:8px">'+esc(c.text)+'</textarea><div class="row" style="margin-top:10px"><button class="pri" id="pvWa">Abrir no WhatsApp</button><button class="sm" id="pvCp">Copiar</button><button id="pvX">Fechar</button></div>');
+  $('#pvX',m).onclick=m.close;
+  $('#pvCp',m).onclick=()=>{const ta=m.querySelector('textarea');ta.select();try{navigator.clipboard.writeText(c.text);}catch(e){document.execCommand('copy');}toast('Copiado');};
+  $('#pvWa',m).onclick=()=>{m.close();const phone=$('#waPhone').value.trim().replace(/\D/g,'');waOpenChat(phone,c.text);};
 }
 
 /* ============ satélites (simulação) ============ */
@@ -798,6 +964,11 @@ function bindCfg(){
   $('#bClear').onclick=()=>{const m=modal('<h2>Apagar todos os pontos?</h2><p class="hint">Isso não pode ser desfeito. Exporte antes se precisar dos dados.</p><div class="row"><button class="warn" id="cY">Apagar</button><button id="cN">Cancelar</button></div>');
     $('#cN',m).onclick=m.close;$('#cY',m).onclick=()=>{points=[];cfg.nextNum=1;save();m.close();refreshAll();};};
   $('#bNotice').onclick=()=>showNotice(false);
+  // WhatsApp
+  $('#waSend').onclick=waSend;
+  $('#waShare').onclick=waShareOther;
+  $('#waPreview').onclick=waPreview;
+  waUpdateCap();
 }
 
 /* ============ aviso das imagens ============ */
